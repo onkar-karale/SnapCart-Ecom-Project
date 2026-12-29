@@ -4,74 +4,98 @@ type WakeUpStatus = "idle" | "waking" | "ready" | "failed";
 
 interface UseServerWakeUpOptions {
   healthUrl: string;
-  maxAttempts?: number;
+  maxWaitMs?: number;
   baseDelayMs?: number;
+  maxDelayMs?: number;
   timeoutMs?: number;
 }
 
 interface UseServerWakeUpResult {
   status: WakeUpStatus;
   attempt: number;
-  maxAttempts: number;
   elapsedMs: number;
   wake: () => Promise<boolean>;
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 export function useServerWakeUp({
   healthUrl,
-  maxAttempts = 6,
+  maxWaitMs = 75_000,
   baseDelayMs = 2000,
+  maxDelayMs = 8000,
   timeoutMs = 8000,
 }: UseServerWakeUpOptions): UseServerWakeUpResult {
   const [status, setStatus] = useState<WakeUpStatus>("idle");
   const [attempt, setAttempt] = useState(0);
   const [elapsedMs, setElapsedMs] = useState(0);
-  const startTimeRef = useRef<number>(0);
+  const isRunning = useRef(false);
 
   const wake = useCallback(async (): Promise<boolean> => {
+    if (isRunning.current) return false;
+    isRunning.current = true;
+
+    const start = Date.now();
+    const deadline = start + maxWaitMs;
+
     setStatus("waking");
-    startTimeRef.current = Date.now();
+    setAttempt(0);
+    setElapsedMs(0);
 
-    for (let i = 1; i <= maxAttempts; i++) {
-      setAttempt(i);
-      setElapsedMs(Date.now() - startTimeRef.current);
+    // Tick every second so the UI timer/progress stay smooth
+    const ticker = setInterval(() => setElapsedMs(Date.now() - start), 1000);
+    let finalAttemptUsed = false;
 
-      try {
+    try {
+      for (let i = 1; Date.now() < deadline; i++) {
+        setAttempt(i);
+
         const controller = new AbortController();
-        // Kill this attempt if server doesn't respond in timeoutMs
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const remaining = deadline - Date.now();
+        const timer = setTimeout(
+          () => controller.abort(),
+          Math.min(timeoutMs, remaining),
+        );
 
-        const res = await fetch(healthUrl, {
-          signal: controller.signal,
-          cache: "no-store", // never hit a cached response
-        });
-
-        clearTimeout(timer);
-
-        if (res.ok) {
-          setStatus("ready");
-          setElapsedMs(Date.now() - startTimeRef.current);
-          return true;
+        try {
+          const res = await fetch(healthUrl, {
+            signal: controller.signal,
+            cache: "no-store",
+          });
+          if (res.ok && Date.now() <= deadline) {
+            setStatus("ready");
+            return true;
+          }
+          // Non-2xx responses can happen while the server is starting.
+        } catch (err) {
+          if (err instanceof TypeError && !navigator.onLine) {
+            setStatus("failed");
+            return false;
+          }
+        } finally {
+          clearTimeout(timer);
         }
-      } catch (err) {
-        const isOffline = err instanceof TypeError && !navigator.onLine;
 
-        if (isOffline) {
-          setStatus("failed");
-          return false;
+        // Backoff: 2s, 4s, 8s, 8s, 8s... (capped)
+        const delay = Math.min(baseDelayMs * 2 ** (i - 1), maxDelayMs);
+        const remainingForNextDelay = deadline - Date.now();
+        if (delay < remainingForNextDelay) {
+          await sleep(delay);
+        } else if (remainingForNextDelay > 0 && !finalAttemptUsed) {
+          finalAttemptUsed = true;
+        } else {
+          break;
         }
       }
 
-      if (i < maxAttempts) {
-        // Exponential backoff: 2s, 4s, 8s, 8s, 8s (capped)
-        const delay = Math.min(baseDelayMs * Math.pow(2, i - 1), 8000);
-        await new Promise((r) => setTimeout(r, delay));
-      }
+      setStatus("failed");
+      return false;
+    } finally {
+      clearInterval(ticker);
+      setElapsedMs(Date.now() - start);
+      isRunning.current = false;
     }
+  }, [healthUrl, maxWaitMs, baseDelayMs, maxDelayMs, timeoutMs]);
 
-    setStatus("failed");
-    return false;
-  }, [healthUrl, maxAttempts, baseDelayMs, timeoutMs]);
-
-  return { status, attempt, maxAttempts, elapsedMs, wake };
+  return { status, attempt, elapsedMs, wake };
 }

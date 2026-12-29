@@ -18,6 +18,8 @@ const SNAPCART_TIPS = [
 ];
 
 const DOTS = 3;
+const MAX_WAKE_WAIT_MS = 75_000;
+const EXPECTED_WAKE_MS = 60_000;
 
 export const AuthGate = () => {
   const initAuth = useAuthStore((s) => s.initAuth);
@@ -30,9 +32,9 @@ export const AuthGate = () => {
   const [showDetails, setShowDetails] = useState(false); // phase 2 — shows after 3s
   const didInit = useRef(false);
 
-  const { status, attempt, maxAttempts, elapsedMs, wake } = useServerWakeUp({
+  const { status, elapsedMs, wake } = useServerWakeUp({
     healthUrl: HEALTH_URL,
-    maxAttempts: 6,
+    maxWaitMs: MAX_WAKE_WAIT_MS,
     baseDelayMs: 2000,
     timeoutMs: 8000,
   });
@@ -77,8 +79,9 @@ export const AuthGate = () => {
 
   const isColdStart = status === "waking";
   const elapsedSec = Math.round(elapsedMs / 1000);
-  const progress = attempt > 0 ? attempt / maxAttempts : 0;
-  const isAlmostDone = attempt >= maxAttempts - 1;
+  const progress = Math.min(elapsedMs / EXPECTED_WAKE_MS, 0.95);
+  const isAlmostDone = elapsedMs >= 40_000;
+  const isTakingLong = elapsedMs >= EXPECTED_WAKE_MS;
   const currentTip = SNAPCART_TIPS[tipIndex];
 
   if (status === "failed") {
@@ -101,7 +104,7 @@ export const AuthGate = () => {
             <p className="text-xs text-muted-foreground/70 leading-relaxed">
               {isOffline
                 ? "Please check your network connection and try again."
-                : `Tried ${maxAttempts} times over ${Math.round(elapsedMs / 1000)}s. The server may be down or under high load.`}
+                : `We couldn't reach the server after ${elapsedSec}s. It may still be starting; please try again shortly.`}
             </p>
             <button
               onClick={() => window.location.reload()}
@@ -144,14 +147,17 @@ export const AuthGate = () => {
             {isColdStart ? (
               <>
                 <p className="text-sm font-semibold text-foreground/80">
-                  {isAlmostDone ? "Almost there" : "Waking up the server"}
+                  {isTakingLong
+                    ? "Taking longer than usual"
+                    : isAlmostDone
+                      ? "Almost there"
+                      : "Waking up the server"}
                   {".".repeat(dots)}
                 </p>
                 <p className="text-[11px] text-muted-foreground/50">
-                  This may take up to 30 seconds on the first load because we
-                  are using the render's free hosting tier
+                  Render's free tier may sleep when idle, so the first load can
+                  take about a minute. We'll keep checking for up to 75 seconds.
                   {elapsedSec >= 5 && ` · ${elapsedSec}s`}
-                  {attempt > 1 && ` · attempt ${attempt}/${maxAttempts}`}
                 </p>
               </>
             ) : (
