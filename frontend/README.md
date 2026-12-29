@@ -259,10 +259,10 @@ frontend/
 │   │   │   ├── AIListingAssistant.tsx
 │   │   │   ├── ProductFormDialog.tsx
 │   │   ├── ui/              # shadcn/ui primitive components
-│   │   ├── AuthGate.tsx     # # Pings health endpoint, retries on cold start, then calls initAuth()
+│   │   ├── AuthGate.tsx     # Waits for health endpoint (up to 75s) before initAuth()
 │   │
 │   ├── hooks/                  # React Query hooks — one per domain
-│   │   ├── useServerWakeUp.ts  # Health ping with exponential backoff retry for Render cold starts
+│   │   ├── useServerWakeUp.ts  # Health ping with exponential backoff and a 75s overall limit
 │   │   ├── useAuth.ts          # Login, logout, register mutations
 │   │   ├── useCart.ts          # Cart queries and mutations
 │   │   ├── useOrders.ts        # Order list, detail, status
